@@ -15,7 +15,7 @@
     "cleanup:expired": "tsx src/cleanup/main.ts"
   },
   "dependencies": {
-    "@Fiandriananaprime/nova_grpc": "^0.3.0",
+    "@Fiandriananaprime/nova_grpc": "^0.4.0",
     "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
     "amqplib": "2.2.0",
