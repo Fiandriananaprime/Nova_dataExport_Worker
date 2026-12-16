@@ -15,16 +15,17 @@
     "cleanup:expired": "tsx src/cleanup/main.ts"
   },
   "dependencies": {
-    "archiver": "8.0.0",
-    "amqplib": "2.2.0",
-    "dotenv": "17.2.3",
-    "firebase-admin": "14.5.0",
-    "pino": "10.4.0",
     "@Fiandriananaprime/nova_grpc": "^0.3.0",
     "@grpc/grpc-js": "^1.14.5",
-    "@grpc/proto-loader": "^0.8.1"
+    "@grpc/proto-loader": "^0.8.1",
+    "amqplib": "2.2.0",
+    "archiver": "8.0.0",
+    "dotenv": "17.2.3",
+    "firebase-admin": "14.5.0",
+    "pino": "10.4.0"
   },
   "devDependencies": {
+    "@types/archiver": "^8.0.0",
     "@types/node": "24.0.0",
     "tsx": "4.23.13",
     "typescript": "7.0.2"
