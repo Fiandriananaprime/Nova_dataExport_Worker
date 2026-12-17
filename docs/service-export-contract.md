@@ -2,35 +2,32 @@
 
 ## Important: integration status
 
-The worker is implemented, but it cannot read a microservice database by magic. It calls the internal endpoints below. These endpoints must be implemented in the owning service using that service's own database and access rules. The current repositories examined contain the User SQL schema and Product/Store/Admin/Notification Prisma schemas; Auth has no Prisma schema in the checked `main` tree, and Order/Payment/Delivery have Spring Boot application skeletons but no entity/migration models in the checked tree. Do not treat their planned fields as verified database columns.
+The worker retrieves datasets through the shared gRPC contract below; every required dataset RPC must be implemented by its owning service using that service's own database and access rules. Do not treat planned fields as verified database columns.
 
-The worker deliberately fails and retries when a required endpoint is missing or returns a non-2xx response. It must not silently generate a falsely complete export when a service is unavailable.
+The worker deliberately fails and retries when a required RPC is unavailable or returns an error. It must not silently generate a falsely complete export when a service is unavailable.
 
-## Service dataset endpoint
+## Service dataset RPC
 
-Each service implements:
+The worker retrieves dataset pages only through the additive `dataexport.DataExportService/GetDatasetPage` RPC defined in `@Fiandriananaprime/nova_grpc/proto/data-export.proto`. Public export-job calls below remain HTTP. The worker has no HTTP fallback for dataset collection.
 
-```http
-GET /internal/data-export/v1/{role}/{userId}/{datasetKey}?limit=100&cursor=<opaque-cursor>
-Authorization: Bearer <INTERNAL_SERVICE_TOKEN>
-X-Export-Id: <export UUID>
-X-Event-Id: <event UUID>
-X-Correlation-Id: <optional correlation ID>
-Accept: application/json
+Each owner service implements the shared RPC and authenticates metadata:
+
+```text
+x-internal-service-token: <INTERNAL_SERVICE_TOKEN>
+x-export-id: <export UUID>
+x-event-id: <event UUID>
+x-correlation-id: <optional correlation ID>
 ```
 
-`role` is `buyer` or `seller` in this internal URL. The RabbitMQ event must still use the explicit uppercase value `BUYER` or `SELLER`.
+The request contains `role` (`BUYER` or `SELLER`), `user_id`, `dataset_key`, `page_size` and an opaque `cursor`. The response contains `records`, a repeated field of JSON-encoded records, and `next_cursor`; an empty `next_cursor` means the dataset is complete. A supported dataset with no rows returns an empty `records` list. Unsupported keys or role/key combinations return gRPC `NOT_FOUND` or `UNIMPLEMENTED`, never a successful empty page.
 
-Successful response (including an empty result):
+Return no more than `page_size` records (worker defaults to 100; maximum is 500). Pages must be byte-bounded (default 16 MiB), deterministic, and use stable keyset/cursor pagination. Keep User service `DATA_EXPORT_MAX_PAGE_BYTES` aligned with worker `EXPORT_MAX_PAGE_BYTES`. Never return a whole table or an unbounded array. The worker rejects malformed JSON records, oversized pages/cursors, repeated cursors, and datasets exceeding `EXPORT_MAX_PAGES_PER_DATASET`.
 
-```json
-{
-  "items": [{ "exampleField": "example value" }],
-  "nextCursor": null
-}
-```
+The User service serves this RPC on `DATA_EXPORT_GRPC_HOST`/`DATA_EXPORT_GRPC_PORT` (defaults `0.0.0.0:50052`). Configure `AUTH_DATA_EXPORT_GRPC_ADDRESS`, `USER_DATA_EXPORT_GRPC_ADDRESS`, `PRODUCT_DATA_EXPORT_GRPC_ADDRESS`, `STORE_DATA_EXPORT_GRPC_ADDRESS`, `ORDER_DATA_EXPORT_GRPC_ADDRESS`, `PAYMENT_DATA_EXPORT_GRPC_ADDRESS`, `DELIVERY_DATA_EXPORT_GRPC_ADDRESS`, `ADMIN_DATA_EXPORT_GRPC_ADDRESS` and `NOTIFICATION_DATA_EXPORT_GRPC_ADDRESS` on the worker; for example `USER_DATA_EXPORT_GRPC_ADDRESS=user-service:50052`. Each service owner must expose the same RPC on its configured address. Internal gRPC traffic currently uses insecure channel credentials and therefore must remain on a trusted private network.
 
-The endpoint must return at most `limit` items (worker defaults to 100; configured maximum is 500). `nextCursor` must be an opaque string for the next page or `null`/omitted when finished. Results must be stable for the duration of the export and use deterministic keyset/cursor pagination. Never return a whole table or a complete unbounded array.
+The shared package is versioned as `0.4.0` for this new contract. Before deployment, publish that package version and update the worker and User service package dependencies/lockfiles to it; this task intentionally does not publish packages.
+
+The existing protected User HTTP route `/internal/data-export/v1/{role}/{userId}/{datasetKey}` remains for compatibility, but the worker no longer calls it.
 
 ### Security responsibilities of each service
 
@@ -39,7 +36,7 @@ The endpoint must return at most `limit` items (worker defaults to 100; configur
 3. Authenticate the export worker and query only the requesting user's records or, for sellers, records owned by the user's `Store.userId -> Store.id -> Product.storeId` relationship.
 4. Return a purpose-built DTO, not a raw ORM entity. Never return passwords, password hashes, session/refresh/access tokens, CSRF/verification/reset codes, recovery-code hashes, encrypted 2FA secrets, card credentials, provider secrets, or unrelated users' data.
 5. For seller sales, payment and delivery exports, redact buyer information that is not necessary for the seller's own transaction records. Do not export the full list of customers' coupon redemptions to a seller.
-6. Return `200` with `items: []` when no records exist. `404` means an unsupported/missing endpoint and causes the worker to retry/fail the export.
+6. Return an empty successful page when a supported dataset has no records. gRPC `NOT_FOUND`/`UNIMPLEMENTED` means an unsupported dataset and causes the worker to retry/fail the export.
 7. Do not include signed, public or permanent media access URLs in `fileUrl`. Use a stable opaque storage path/reference, or omit the field until a secure media-copy endpoint exists.
 
 ## Dataset keys requested by the worker
@@ -58,7 +55,7 @@ The exact keys come from `src/domain/export-plan.ts`. They are part of the API c
 | `admin` | `seller-application`, `seller-application-documents`, `seller-application-reviews` | Only application(s) where `applicantUserId = userId`; remove admin IDs and internal-only notes. |
 | `notification` | `notifications` | Only `Notification.userId = userId`; scrub secret values from arbitrary metadata. |
 
-The `key` path is URL-encoded by the worker. Each owning service should route the key to a specific query/DTO handler; do not concatenate it into a SQL query.
+Each owning service should route `dataset_key` to a specific query/DTO handler; do not concatenate it into a SQL query.
 
 ## Export-job API contract
 

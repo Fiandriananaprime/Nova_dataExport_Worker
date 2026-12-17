@@ -24,9 +24,11 @@ async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, "Shutdown requested");
   try {
     await consumer.stop();
+    internalExportClient.close();
     process.exitCode = 0;
   } catch (error) {
     logger.error({ err: error }, "Graceful shutdown failed");
+    internalExportClient.close();
     process.exitCode = 1;
   }
 }
@@ -38,5 +40,6 @@ try {
   await consumer.start();
 } catch (error) {
   logger.fatal({ err: error }, "Worker startup failed");
+  internalExportClient.close();
   process.exitCode = 1;
 }

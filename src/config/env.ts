@@ -30,7 +30,7 @@ export interface AppConfig {
   firebaseStorageBucket: string;
   firebaseServiceAccountJson?: string;
   cleanupBatchSize: number;
-  serviceUrls: Record<"auth" | "user" | "product" | "store" | "order" | "payment" | "delivery" | "admin" | "notification", string>;
+  serviceGrpcAddresses: Record<"auth" | "user" | "product" | "store" | "order" | "payment" | "delivery" | "admin" | "notification", string>;
 }
 
 function nonEmpty(name: string, fallback?: string): string {
@@ -105,16 +105,16 @@ export function loadConfig(): AppConfig {
     firebaseStorageBucket: nonEmpty("FIREBASE_STORAGE_BUCKET"),
     ...(firebaseServiceAccountJson ? { firebaseServiceAccountJson } : {}),
     cleanupBatchSize: boundedInteger("EXPORT_CLEANUP_BATCH_SIZE", 100, 1, 1000),
-    serviceUrls: {
-      auth: baseUrl("AUTH_SERVICE_URL", "http://auth:3001"),
-      user: baseUrl("USER_SERVICE_URL", "http://user:3002"),
-      product: baseUrl("PRODUCT_SERVICE_URL", "http://product:3003"),
-      store: baseUrl("STORE_SERVICE_URL", "http://store:3004"),
-      order: baseUrl("ORDER_SERVICE_URL", "http://order:3005"),
-      payment: baseUrl("PAYMENT_SERVICE_URL", "http://payment:3006"),
-      delivery: baseUrl("DELIVERY_SERVICE_URL", "http://delivery:3007"),
-      admin: baseUrl("ADMIN_SERVICE_URL", "http://admin:3008"),
-      notification: baseUrl("NOTIFICATION_SERVICE_URL", "http://notification:3009")
+    serviceGrpcAddresses: {
+      auth: nonEmpty("AUTH_DATA_EXPORT_GRPC_ADDRESS"),
+      user: nonEmpty("USER_DATA_EXPORT_GRPC_ADDRESS"),
+      product: nonEmpty("PRODUCT_DATA_EXPORT_GRPC_ADDRESS"),
+      store: nonEmpty("STORE_DATA_EXPORT_GRPC_ADDRESS"),
+      order: nonEmpty("ORDER_DATA_EXPORT_GRPC_ADDRESS"),
+      payment: nonEmpty("PAYMENT_DATA_EXPORT_GRPC_ADDRESS"),
+      delivery: nonEmpty("DELIVERY_DATA_EXPORT_GRPC_ADDRESS"),
+      admin: nonEmpty("ADMIN_DATA_EXPORT_GRPC_ADDRESS"),
+      notification: nonEmpty("NOTIFICATION_DATA_EXPORT_GRPC_ADDRESS")
     }
   };
 }

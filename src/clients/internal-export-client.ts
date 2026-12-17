@@ -1,31 +1,81 @@
+import grpc from "@grpc/grpc-js";
+import protoLoader from "@grpc/proto-loader";
+import { createRequire } from "node:module";
 import type { AppConfig } from "../config/env.js";
 import type { ExportRequestedEvent } from "../domain/export-event.js";
-import type { DatasetDefinition } from "../domain/export-plan.js";
+import type { DatasetDefinition, ServiceName } from "../domain/export-plan.js";
 import type { Logger } from "pino";
 
-interface DatasetPage {
-  items: unknown[];
-  nextCursor?: string | null;
+interface DatasetPageRequest {
+  role: string;
+  userId: string;
+  datasetKey: string;
+  pageSize: number;
+  cursor: string;
 }
 
-function parsePage(value: unknown): DatasetPage {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("Export endpoint returned a non-object page");
-  }
-  const page = value as Record<string, unknown>;
-  if (!Array.isArray(page.items)) throw new Error("Export endpoint page must contain an items array");
-  if (page.nextCursor !== undefined && page.nextCursor !== null && typeof page.nextCursor !== "string") {
-    throw new Error("Export endpoint nextCursor must be a string or null");
-  }
-  return { items: page.items, ...(typeof page.nextCursor === "string" ? { nextCursor: page.nextCursor } : {}) };
+interface DatasetPageResponse {
+  records: string[];
+  nextCursor: string;
+}
+
+interface DatasetRpcClient {
+  GetDatasetPage(
+    request: DatasetPageRequest,
+    metadata: grpc.Metadata,
+    options: { deadline: Date },
+    callback: (error: grpc.ServiceError | null, response: DatasetPageResponse) => void
+  ): grpc.ClientUnaryCall;
+  close(): void;
+}
+
+type DatasetRpcClients = Partial<Record<ServiceName, DatasetRpcClient>>;
+
+const SERVICE_NAMES: readonly ServiceName[] = [
+  "auth", "user", "product", "store", "order", "payment", "delivery", "admin", "notification"
+];
+const GRPC_MESSAGE_OVERHEAD_BYTES = 64 * 1024;
+const require = createRequire(import.meta.url);
+
+function createClients(config: AppConfig): Record<ServiceName, DatasetRpcClient> {
+  const protoPath = require.resolve("@Fiandriananaprime/nova_grpc/proto/data-export.proto");
+  const packageDefinition = protoLoader.loadSync(protoPath, { defaults: true, arrays: true });
+  const grpcObject = grpc.loadPackageDefinition(packageDefinition);
+  const dataExportPackage = grpcObject["dataexport"] as unknown as {
+    DataExportService: new (
+      address: string,
+      credentials: grpc.ChannelCredentials,
+      options: grpc.ClientOptions
+    ) => DatasetRpcClient;
+  };
+  const maxReceiveMessageLength = config.exportMaxPageBytes + GRPC_MESSAGE_OVERHEAD_BYTES;
+
+  return Object.fromEntries(SERVICE_NAMES.map((service) => [
+    service,
+    new dataExportPackage.DataExportService(
+      config.serviceGrpcAddresses[service],
+      grpc.credentials.createInsecure(),
+      { "grpc.max_receive_message_length": maxReceiveMessageLength }
+    )
+  ])) as Record<ServiceName, DatasetRpcClient>;
 }
 
 export class InternalExportClient {
-  constructor(private readonly config: AppConfig, private readonly logger: Logger) {}
+  private readonly clients: DatasetRpcClients;
+
+  constructor(
+    private readonly config: AppConfig,
+    private readonly logger: Logger,
+    clients?: DatasetRpcClients
+  ) {
+    this.clients = clients ?? createClients(config);
+  }
 
   async *streamDataset(event: ExportRequestedEvent, dataset: DatasetDefinition): AsyncGenerator<unknown> {
-    const baseUrl = this.config.serviceUrls[dataset.service];
-    let cursor: string | undefined;
+    const client = this.clients[dataset.service];
+    if (!client) throw new Error(`No gRPC DataExport client configured for ${dataset.service}`);
+
+    let cursor = "";
     const seenCursors = new Set<string>();
     let pageNumber = 0;
 
@@ -35,42 +85,36 @@ export class InternalExportClient {
         throw new Error(`Dataset ${dataset.key} exceeded EXPORT_MAX_PAGES_PER_DATASET`);
       }
 
-      const url = new URL(
-        `${baseUrl}/internal/data-export/v1/${event.role.toLowerCase()}/${encodeURIComponent(event.userId)}/${encodeURIComponent(dataset.key)}`
-      );
-      url.searchParams.set("limit", String(this.config.exportPageSize));
-      if (cursor !== undefined) url.searchParams.set("cursor", cursor);
+      const metadata = new grpc.Metadata();
+      metadata.set("x-internal-service-token", this.config.internalServiceToken);
+      metadata.set("x-export-id", event.exportId);
+      metadata.set("x-event-id", event.eventId);
+      if (event.correlationId) metadata.set("x-correlation-id", event.correlationId);
 
-      const response = await fetch(url, {
-        method: "GET",
-        redirect: "error",
-        headers: {
-          accept: "application/json",
-          authorization: `Bearer ${this.config.internalServiceToken}`,
-          "x-export-id": event.exportId,
-          "x-event-id": event.eventId,
-          ...(event.correlationId ? { "x-correlation-id": event.correlationId } : {})
-        },
-        signal: AbortSignal.timeout(this.config.exportServiceTimeoutMs)
-      });
+      const response = await getDatasetPage(client, {
+        role: event.role,
+        userId: event.userId,
+        datasetKey: dataset.key,
+        pageSize: this.config.exportPageSize,
+        cursor
+      }, metadata, new Date(Date.now() + this.config.exportServiceTimeoutMs));
 
-      if (!response.ok) {
-        const status = response.status;
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error(`Export endpoint ${dataset.service}/${dataset.key} returned HTTP ${status}`);
-      }
-
-      let page: DatasetPage;
-      try { page = parsePage(await readJsonResponseBounded(response, this.config.exportMaxPageBytes)); }
-      catch (error) { throw new Error(`Invalid page from ${dataset.service}/${dataset.key}: ${errorMessage(error)}`); }
-
-      if (page.items.length > this.config.exportPageSize) {
+      const records = parseRecords(response.records);
+      if (records.length > this.config.exportPageSize) {
         throw new Error(`Export endpoint ${dataset.service}/${dataset.key} returned more than the requested page size`);
       }
-      this.logger.debug({ service: dataset.service, dataset: dataset.key, pageNumber, itemCount: page.items.length }, "Received export page");
-      for (const item of page.items) yield item;
+      const pageBytes = response.records.reduce((total, record) => total + Buffer.byteLength(record, "utf8"), 0);
+      if (pageBytes > this.config.exportMaxPageBytes) {
+        throw new Error(`Export endpoint ${dataset.service}/${dataset.key} exceeded the configured page size limit`);
+      }
 
-      const nextCursor = page.nextCursor;
+      this.logger.debug({ service: dataset.service, dataset: dataset.key, pageNumber, itemCount: records.length }, "Received export page");
+      for (const record of records) yield record;
+
+      const nextCursor = response.nextCursor;
+      if (typeof nextCursor !== "string") {
+        throw new Error(`Export endpoint ${dataset.service}/${dataset.key} returned an invalid pagination cursor`);
+      }
       if (!nextCursor) break;
       if (nextCursor.length > 4096) throw new Error(`Export endpoint ${dataset.service}/${dataset.key} returned an oversized cursor`);
       if (seenCursors.has(nextCursor) || nextCursor === cursor) {
@@ -80,31 +124,38 @@ export class InternalExportClient {
       cursor = nextCursor;
     }
   }
-}
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-async function readJsonResponseBounded(response: Response, maxBytes: number): Promise<unknown> {
-  if (!response.body) throw new Error("Export endpoint returned an empty HTTP body");
-  const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const result = await reader.read();
-      if (result.done) break;
-      const chunk = Buffer.from(result.value);
-      totalBytes += chunk.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error(`Export page exceeded configured limit of ${maxBytes} bytes`);
-      }
-      chunks.push(chunk);
-    }
-  } finally {
-    reader.releaseLock();
+  close(): void {
+    for (const client of Object.values(this.clients)) client?.close();
   }
-  return JSON.parse(Buffer.concat(chunks, totalBytes).toString("utf8")) as unknown;
+}
+
+function getDatasetPage(
+  client: DatasetRpcClient,
+  request: DatasetPageRequest,
+  metadata: grpc.Metadata,
+  deadline: Date
+): Promise<DatasetPageResponse> {
+  return new Promise((resolve, reject) => {
+    client.GetDatasetPage(request, metadata, { deadline }, (error, response) => {
+      if (error) {
+        reject(new Error(`DataExport gRPC request failed: ${error.message}`));
+        return;
+      }
+      resolve(response);
+    });
+  });
+}
+
+function parseRecords(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error("DataExport gRPC response must contain records");
+  return value.map((record) => {
+    if (typeof record !== "string") throw new Error("DataExport gRPC records must be JSON strings");
+    try {
+      return JSON.parse(record) as unknown;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`DataExport gRPC record is invalid JSON: ${message}`);
+    }
+  });
 }

@@ -34,7 +34,7 @@ export class ExportArchiveService {
     const generatedAt = new Date();
     const attemptId = randomUUID();
     const storagePath = `${this.config.storagePrefix}/${event.role.toLowerCase()}/${event.userId}/${event.exportId}/attempts/${attemptId}/nova-data-export.zip`;
-    const archive = new ZipArchive({ zlib: { level: this.config.zipCompressionLevel }, forceUTC: true, forceZip64: true });
+    const archive = new ZipArchive({ zlib: { level: this.config.zipCompressionLevel }, forceZip64: true });
     const hash = createHash("sha256");
     let fileSizeBytes = 0;
     const recordCounts: Record<string, number> = {};
