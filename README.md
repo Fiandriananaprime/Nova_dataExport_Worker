@@ -97,3 +97,8 @@ npm run build
 ```
 
 The tests cover event validation (including the explicit role), dataset plans and recursive removal of unsafe keys. A full integration test requires a RabbitMQ instance, Firebase Storage credentials, an export-job API and service endpoints conforming to `docs/service-export-contract.md`.
+
+## Shared contracts
+
+- `@Fiandriananaprime/nova_grpc` is pinned to exact version `0.6.1`; canonical protobuf contracts live in `nova_grpc/proto` and no local copy is kept.
+- Verify with `npm test` and `npx tsc --noEmit`.
