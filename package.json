@@ -1,6 +1,6 @@
 {
   "name": "novamarket-data-export-worker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "NovaMarket buyer/seller data export worker: RabbitMQ, streaming ZIP, Firebase Storage",
   "type": "module",
